@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DLA結晶成長 シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  #dla-canvas { display: block; image-rendering: pixelated; }
+  input[type=range] { accent-color: #6366f1; }
+</style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen flex flex-col">
+
+<header class="bg-gray-900 border-b border-gray-800 px-6 py-4">
+  <h1 class="text-2xl font-bold text-indigo-400">DLA結晶成長 シミュレーション</h1>
+  <p class="text-gray-400 text-sm mt-1">Diffusion Limited Aggregation — ランダムウォーク粒子が結晶状構造を形成</p>
+</header>
+
+<div class="flex-1 flex flex-col lg:flex-row">
+  <!-- キャンバス -->
+  <div class="flex-1 bg-black flex items-center justify-center min-h-[400px]">
+    <canvas id="dla-canvas" aria-label="DLA結晶成長シミュレーション" role="img"></canvas>
+  </div>
+
+  <!-- コントロール -->
+  <div class="w-full lg:w-72 bg-gray-900 border-l border-gray-800 p-5 flex flex-col gap-5">
+
+    <!-- ステータス -->
+    <div class="bg-gray-800/60 rounded-xl p-4">
+      <p class="text-xs text-gray-500 uppercase tracking-wider mb-2">ステータス</p>
+      <p class="text-2xl font-bold text-indigo-300" id="particle-count">0</p>
+      <p class="text-xs text-gray-500">固定粒子数</p>
+      <div class="mt-2 bg-gray-700 rounded-full h-2">
+        <div id="progress-bar" class="h-2 rounded-full bg-indigo-500 transition-all" style="width:0%"></div>
+      </div>
+      <p class="text-xs text-gray-600 mt-1">最大 <span id="max-particles-disp">3000</span> 粒子</p>
+    </div>
+
+    <!-- スライダー -->
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">最大粒子数: <span id="max-val">3000</span></label>
+      <input id="max-slider" type="range" min="500" max="8000" step="500" value="3000" class="w-full" aria-label="最大粒子数">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">速度（粒子/フレーム）: <span id="speed-val">30</span></label>
+      <input id="speed-slider" type="range" min="5" max="200" step="5" value="30" class="w-full" aria-label="シミュレーション速度">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">付着確率: <span id="sticky-val">1.00</span></label>
+      <input id="sticky-slider" type="range" min="0.1" max="1.0" step="0.05" value="1.0" class="w-full" aria-label="付着確率">
+    </div>
+
+    <!-- カラー -->
+    <div>
+      <label class="text-xs text-gray-400 block mb-2">カラーテーマ</label>
+      <div class="grid grid-cols-2 gap-2">
+        <button class="color-btn py-1.5 rounded text-xs font-semibold bg-indigo-600 text-white" data-theme="blue" aria-pressed="true">青・氷</button>
+        <button class="color-btn py-1.5 rounded text-xs bg-gray-700 text-gray-300" data-theme="fire" aria-pressed="false">火・赤</button>
+        <button class="color-btn py-1.5 rounded text-xs bg-gray-700 text-gray-300" data-theme="gold" aria-pressed="false">金・結晶</button>
+        <button class="color-btn py-1.5 rounded text-xs bg-gray-700 text-gray-300" data-theme="nature" aria-pressed="false">自然・緑</button>
+      </div>
+    </div>
+
+    <!-- ボタン -->
+    <div class="flex flex-col gap-2 mt-auto">
+      <button id="start-btn" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-semibold text-sm transition-colors" aria-label="シミュレーション開始">
+        ▶ 開始
+      </button>
+      <button id="pause-btn" class="w-full py-2.5 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-xl font-semibold text-sm transition-colors" aria-label="一時停止">
+        ⏸ 一時停止
+      </button>
+      <button id="reset-btn" class="w-full py-2.5 bg-gray-800 hover:bg-gray-700 text-gray-400 rounded-xl font-semibold text-sm transition-colors" aria-label="リセット">
+        ↺ リセット
+      </button>
+      <button id="download-btn" class="w-full py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl font-semibold text-sm transition-colors" aria-label="PNGとしてダウンロード">
+        ↓ PNG ダウンロード
+      </button>
+    </div>
+
+    <div class="text-xs text-gray-600 leading-relaxed border-t border-gray-800 pt-4">
+      <p class="font-semibold text-gray-500 mb-1">DLAとは？</p>
+      <p>粒子がランダムウォーク（ブラウン運動）し、既存の集合体に触れると付着する過程を繰り返すと、枝分かれした樹状（フラクタル）構造が自然発生する数値実験。雪の結晶・稲妻・サンゴ礁などの形成に類似した現象。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('dla-canvas');
+const ctx = canvas.getContext('2d');
+
+let W, H, CW, CH;
+let grid; // Uint8Array: 0=空, 1=固定
+let imgData;
+let maxParticles = 3000;
+let speed = 30;
+let stickProb = 1.0;
+let fixedCount = 0;
+let running = false;
+let animId = null;
+let theme = 'blue';
+let agentCount = 0; // アクティブ粒子
+const MAX_AGENTS = 300;
+
+// ランダムウォーク粒子
+let agents = [];
+
+// カラーテーマ: age(0..1) -> [r,g,b]
+const themes = {
+  blue(t) {
+    const r = Math.round(t * 100 + (1-t)*0);
+    const g = Math.round(t * 180 + (1-t)*60);
+    const b = Math.round(t * 255 + (1-t)*180);
+    return [r, g, b];
+  },
+  fire(t) {
+    return [
+      Math.min(255, Math.round(200 + t * 55)),
+      Math.round(t * 200),
+      Math.round(t * 20)
+    ];
+  },
+  gold(t) {
+    return [
+      Math.min(255, Math.round(180 + t * 75)),
+      Math.min(255, Math.round(100 + t * 155)),
+      Math.round(t * 80)
+    ];
+  },
+  nature(t) {
+    return [
+      Math.round(t * 30 + (1-t)*0),
+      Math.min(255, Math.round(120 + t * 135)),
+      Math.round(t * 60)
+    ];
+  }
+};
+
+function setup() {
+  const container = canvas.parentElement;
+  const size = Math.min(container.clientWidth, container.clientHeight, 700);
+  CW = CH = Math.floor(size * 0.96);
+  W = H = Math.min(Math.floor(CW / 1), 500); // グリッドサイズ
+  canvas.width = W;
+  canvas.height = H;
+  canvas.style.width = CW + 'px';
+  canvas.style.height = CH + 'px';
+
+  grid = new Uint8Array(W * H);
+  imgData = ctx.createImageData(W, H);
+  // 背景を黒に
+  for (let i = 0; i < W * H; i++) {
+    imgData.data[i * 4 + 3] = 255;
+  }
+
+  fixedCount = 0;
+  agents = [];
+
+  // シード（中央）
+  const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
+  setFixed(cx, cy, 0);
+
+  document.getElementById('particle-count').textContent = '1';
+  document.getElementById('progress-bar').style.width = `${100 / maxParticles}%`;
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function setFixed(x, y, age) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  grid[y * W + x] = 1;
+  const [r, g, b] = themes[theme](age);
+  const idx = (y * W + x) * 4;
+  imgData.data[idx] = r; imgData.data[idx+1] = g; imgData.data[idx+2] = b;
+  fixedCount++;
+}
+
+function spawnAgent() {
+  // ランダムな位置からスポーン（外周付近）
+  const angle = Math.random() * Math.PI * 2;
+  const r = Math.min(W, H) * 0.47;
+  const cx = Math.floor(W / 2 + Math.cos(angle) * r);
+  const cy = Math.floor(H / 2 + Math.sin(angle) * r);
+  return { x: Math.max(1, Math.min(W-2, cx)), y: Math.max(1, Math.min(H-2, cy)) };
+}
+
+const DX = [0, 1, 0, -1, 1, -1, 1, -1];
+const DY = [-1, 0, 1, 0, -1, -1, 1, 1];
+
+function stepAgent(a) {
+  const di = Math.floor(Math.random() * 8);
+  a.x = Math.max(1, Math.min(W - 2, a.x + DX[di]));
+  a.y = Math.max(1, Math.min(H - 2, a.y + DY[di]));
+  // 隣接チェック
+  for (let d = 0; d < 4; d++) {
+    const nx = a.x + DX[d], ny = a.y + DY[d];
+    if (nx >= 0 && nx < W && ny >= 0 && ny < H && grid[ny * W + nx] === 1) {
+      if (Math.random() < stickProb) {
+        const cx = W / 2, cy = H / 2;
+        const dist = Math.hypot(a.x - cx, a.y - cy);
+        const maxDist = Math.hypot(W / 2, H / 2);
+        const age = 1 - dist / maxDist;
+        setFixed(a.x, a.y, Math.max(0, Math.min(1, age)));
+        return true; // 固定
+      }
+      break;
+    }
+  }
+  return false;
+}
+
+function tick() {
+  const needed = Math.min(speed, maxParticles - fixedCount);
+  for (let iter = 0; iter < needed * 5 && fixedCount < maxParticles; iter++) {
+    // 粒子を補充
+    while (agents.length < Math.min(MAX_AGENTS, maxParticles - fixedCount)) {
+      agents.push(spawnAgent());
+    }
+    for (let i = agents.length - 1; i >= 0; i--) {
+      const fixed = stepAgent(agents[i]);
+      if (fixed) { agents.splice(i, 1); }
+    }
+    if (fixedCount >= maxParticles) break;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  // アクティブ粒子を薄く描画
+  ctx.save();
+  ctx.fillStyle = 'rgba(99,102,241,0.4)';
+  agents.forEach(a => {
+    ctx.fillRect(a.x, a.y, 1, 1);
+  });
+  ctx.restore();
+
+  document.getElementById('particle-count').textContent = fixedCount.toLocaleString();
+  document.getElementById('progress-bar').style.width = `${Math.min(100, fixedCount / maxParticles * 100).toFixed(1)}%`;
+
+  if (fixedCount >= maxParticles) {
+    running = false;
+    document.getElementById('start-btn').textContent = '▶ 完了';
+    return;
+  }
+  if (running) animId = requestAnimationFrame(tick);
+}
+
+// コントロール
+document.getElementById('max-slider').addEventListener('input', e => {
+  maxParticles = parseInt(e.target.value);
+  document.getElementById('max-val').textContent = maxParticles;
+  document.getElementById('max-particles-disp').textContent = maxParticles;
+});
+document.getElementById('speed-slider').addEventListener('input', e => {
+  speed = parseInt(e.target.value);
+  document.getElementById('speed-val').textContent = speed;
+});
+document.getElementById('sticky-slider').addEventListener('input', e => {
+  stickProb = parseFloat(e.target.value);
+  document.getElementById('sticky-val').textContent = stickProb.toFixed(2);
+});
+
+document.querySelectorAll('.color-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    theme = btn.dataset.theme;
+    document.querySelectorAll('.color-btn').forEach(b => {
+      const active = b === btn;
+      b.className = `color-btn py-1.5 rounded text-xs font-semibold ${active ? 'bg-indigo-600 text-white' : 'bg-gray-700 text-gray-300'}`;
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  });
+});
+
+document.getElementById('start-btn').addEventListener('click', () => {
+  if (!running) {
+    running = true;
+    document.getElementById('start-btn').textContent = '▶ 実行中';
+    animId = requestAnimationFrame(tick);
+  }
+});
+document.getElementById('pause-btn').addEventListener('click', () => {
+  running = !running;
+  if (running) {
+    document.getElementById('pause-btn').textContent = '⏸ 一時停止';
+    animId = requestAnimationFrame(tick);
+  } else {
+    document.getElementById('pause-btn').textContent = '▶ 再開';
+    cancelAnimationFrame(animId);
+  }
+});
+document.getElementById('reset-btn').addEventListener('click', () => {
+  running = false;
+  cancelAnimationFrame(animId);
+  document.getElementById('start-btn').textContent = '▶ 開始';
+  document.getElementById('pause-btn').textContent = '⏸ 一時停止';
+  setup();
+});
+document.getElementById('download-btn').addEventListener('click', () => {
+  // 現在の imgData をキャンバスに描画して PNG ダウンロード
+  ctx.putImageData(imgData, 0, 0);
+  const link = document.createElement('a');
+  link.download = `dla-crystal-${Date.now()}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+});
+
+window.addEventListener('load', () => {
+  setup();
+});
+window.addEventListener('resize', () => {
+  const wasRunning = running;
+  running = false;
+  cancelAnimationFrame(animId);
+  setup();
+  if (wasRunning) {
+    running = true;
+    animId = requestAnimationFrame(tick);
+  }
+});
+</script>
+</body>
+</html>
